@@ -1,9 +1,11 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pymodbus.client import ModbusTcpClient
 import uvicorn
 import threading
+
+from demo.control_registers import validate_operator_write
 
 app = FastAPI()
 plc = ModbusTcpClient("127.0.0.1", port=5020)
@@ -11,28 +13,48 @@ plc.connect()
 plc_lock = threading.Lock()
 
 class WriteRequest(BaseModel):
-    reg: int
+    register_id: int = Field(alias="register")
     value: int
 
 @app.post("/api/write")
 def write_register(req: WriteRequest):
-    # Clamp value to valid 16-bit Modbus range (0-65535)
-    safe_value = max(0, min(65535, req.value))
+    try:
+        value = validate_operator_write(req.register_id, req.value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     
     with plc_lock:
-        result = plc.write_register(req.reg, safe_value)
+        heartbeat_state = None
+        if req.register_id == 100:
+            heartbeat_state = plc.read_holding_registers(112, count=1)
+            if heartbeat_state is None or heartbeat_state.isError():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Unable to read PLC command heartbeat",
+                )
+        result = plc.write_register(req.register_id, value)
+        if req.register_id == 100 and result is not None and not result.isError():
+            heartbeat_value = (heartbeat_state.registers[0] + 1) % 65536
+            heartbeat_result = plc.write_register(112, heartbeat_value)
+            if heartbeat_result is None or heartbeat_result.isError():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Unable to update PLC command heartbeat",
+                )
     
-    if result.isError():
-        return {"status": "error", "msg": "Modbus write failed"}
-    return {"status": "ok", "register": req.register, "value": safe_value}
+    if result is None or result.isError():
+        raise HTTPException(status_code=503, detail="Modbus write failed")
+    return {"status": "ok", "register": req.register_id, "value": value}
 
 @app.get("/api/data")
 def get_data():
     with plc_lock:
         a = plc.read_holding_registers(100, count=12)
-        b = plc.read_holding_registers(200, count=3)
+        b = plc.read_holding_registers(200, count=4)
     
-    if not a.isError() and not b.isError():
+    if a is None or b is None or a.isError() or b.isError():
+        raise HTTPException(status_code=503, detail="Unable to read PLC telemetry")
+    else:
         return {
             "ai": a.registers[0] / 10.0,
             "eff": b.registers[2] / 10.0,
@@ -42,9 +64,9 @@ def get_data():
             "crit_temp": a.registers[8] / 10.0,
             "ramp": a.registers[10] / 10.0,
             "clamp": bool(b.registers[0]),
-            "over": bool(b.registers[1])
+            "over": bool(b.registers[1]),
+            "comm_lost": bool(b.registers[3])
         }
-    return {"ai": 0, "eff": 0, "actual": 0, "temp": 0, "max_limit": 10.0, "crit_temp": 50.0, "ramp": 0.5, "clamp": False, "over": False}
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -133,12 +155,12 @@ HTML_TEMPLATE = """
             });
             const data = await res.json();
             
-            if (data.status === "ok") {
+            if (res.ok && data.status === "ok") {
                 btn.innerText = "✓ Saved!";
                 btn.classList.add("success");
                 setTimeout(() => { btn.innerText = btn.innerText.replace("✓ Saved!", "Update Limit").replace("✓ Saved!", "Update Temp").replace("✓ Saved!", "Update Ramp").replace("✓ Saved!", "Force Setpoint"); btn.classList.remove("success"); }, 2000);
             } else {
-                btn.innerText = "Error!";
+                btn.innerText = data.detail || "Error!";
             }
             await fetchData();
         }
@@ -151,10 +173,12 @@ HTML_TEMPLATE = """
                 body: JSON.stringify({register: reg, value: val})
             });
             const data = await res.json();
-            if (data.status === "ok") {
+            if (res.ok && data.status === "ok") {
                 btn.innerText = "✓ Executed!";
                 btn.classList.add("success");
                 setTimeout(() => { btn.innerText = btn.innerText.replace("✓ Executed!", "Trigger Overtemp").replace("✓ Executed!", "Reset to 25°C"); btn.classList.remove("success"); }, 2000);
+            } else {
+                btn.innerText = data.detail || "Error!";
             }
             await fetchData();
         }
@@ -173,7 +197,8 @@ HTML_TEMPLATE = """
                 document.getElementById('ramp').value = data.ramp.toFixed(1);
 
                 const statusEl = document.getElementById('status');
-                if (data.over) { statusEl.innerText = "TRIPPED"; statusEl.className = "value trip"; }
+                if (data.comm_lost) { statusEl.innerText = "COMM LOST"; statusEl.className = "value trip"; }
+                else if (data.over) { statusEl.innerText = "TRIPPED"; statusEl.className = "value trip"; }
                 else if (data.clamp) { statusEl.innerText = "CLAMPED"; statusEl.className = "value clamped"; }
                 else { statusEl.innerText = "OK"; statusEl.className = "value ok"; }
             } catch (e) { console.error(e); }

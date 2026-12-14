@@ -1,13 +1,16 @@
+import os
 import subprocess
 import time
 import sys
 
-# List of services to start: (Name, Command)
+# Each process is started directly so shutdown signals reach the actual service.
 services = [
-    ("Soft-PLC", "python plc/soft_plc.py"),
-    ("Bridge", "python middleware/bridge.py"),
-    ("MOSES Engine", "python brain/moses_engine.py"),
-    ("SCADA Dashboard", "python demo/dashboard.py")
+    ("Soft-PLC", [sys.executable, "plc/soft_plc.py"]),
+    ("Bridge", [sys.executable, "middleware/bridge.py"]),
+    ("Battery Agent", [sys.executable, "-m", "agents.battery_agent"]),
+    ("Solar Agent", [sys.executable, "-m", "agents.solar_agent"]),
+    ("MOSES Engine", [sys.executable, "-m", "brain.moses_engine"]),
+    ("SCADA Dashboard", [sys.executable, "-m", "demo.dashboard"]),
 ]
 
 processes = []
@@ -17,15 +20,11 @@ try:
     
     for name, cmd in services:
         print(f"🚀 Starting {name}...")
-        # Start the process in the background
-        p = subprocess.Popen(cmd, shell=True)
+        p = subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(__file__)))
         processes.append((name, p))
-        
-        # Give the Soft-PLC a moment to bind port 5020 before starting the Bridge
-        if name == "Soft-PLC":
-            time.sleep(2) 
-        else:
-            time.sleep(1)
+        time.sleep(2 if name == "Soft-PLC" else 1)
+        if p.poll() is not None:
+            raise RuntimeError(f"{name} exited during startup with code {p.returncode}")
 
     print("\n✅ All systems are LIVE!")
     print("🌐 Check the 'Ports' tab in Codespace and open port 8000 (Dashboard).")
@@ -42,6 +41,11 @@ try:
 
 except KeyboardInterrupt:
     print("\n\n🛑 Shutting down Necro-SCADA...")
-    for name, p in processes:
-        p.terminate()
     print("✅ All services stopped cleanly.")
+finally:
+    for _, process in reversed(processes):
+        if process.poll() is None:
+            process.terminate()
+    for _, process in reversed(processes):
+        if process.poll() is None:
+            process.wait(timeout=5)

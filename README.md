@@ -4,7 +4,7 @@
 
 [![Norrsken Fixathon 2026](https://img.shields.io/badge/Norrsken-Fixathon%202026-blueviolet)](https://www.norrsken.org/promptwhatmatters)
 [![Challenge](https://img.shields.io/badge/Challenge-01%20Energy-orange)](https://www.norrsken.org/promptwhatmatters)
-[![Stack](https://img.shields.io/badge/Stack-OpenCog%20%7C%20uAgents%20%7C%20PLC%20%7C%20SCADA-00C9A7)]()
+[![Stack](https://img.shields.io/badge/Stack-Python%20%7C%20MQTT%20%7C%20PLC%20%7C%20SCADA-00C9A7)]()
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 **Nairobi Edition | December 15, 2026 | Hackhouse Africa**
@@ -32,13 +32,13 @@ Degraded e-waste batteries (from laptops, EVs, solar setups) have **non-linear, 
 
 ## The Solution: Necro-SCADA
 
-**Necro-SCADA** is a cyber-physical system that merges:
+**Necro-SCADA** is a cyber-physical system prototype. The current demo implements:
 
-- **OpenCog MOSES (Classic) + Hyperon DAS/MeTTa** — an evolutionary algorithm that continuously mutates charging profiles, grounded in a symbolic knowledge graph
-- **Fetch.ai uAgents** — decentralized edge agents representing each e-waste component
-- **Industrial PLC + SCADA** — deterministic Ladder Logic that enforces hard physical safety
+- A Python MOSES-style optimizer with a simplified thermal feasibility gate
+- MQTT battery and solar edge adapters; Fetch.ai uAgents are a future integration
+- A simulated Soft-PLC and SCADA HMI with software clamps, ramps, and a heartbeat watchdog
 
-The AI evolves the *strategy*. The PLC enforces the *safety*. The SCADA visualizes the *truth*.
+Optional Hyperon bindings store MeTTa facts and selected strategies. This prototype is not a validated physical safety system.
 
 ---
 
@@ -61,7 +61,7 @@ The AI evolves the *strategy*. The PLC enforces the *safety*. The SCADA visualiz
 |                 THE NERVOUS SYSTEM (Edge)                   |
 |                                                             |
 |  +--------------+    +--------------+    +--------------+   |
-|  |  uAgent #1   |    |  uAgent #2   |    |  uAgent #N   |   |
+|  |  MQTT Edge  |    |  MQTT Edge  |    |  MQTT Edge  |   |
 |  |  (Laptop     |    |  (EV Battery)|    |  (Solar      |   |
 |  |   Battery)   |    |              |    |   Controller)|   |
 |  +------+-------+    +------+-------+    +------+-------+   |
@@ -103,90 +103,84 @@ The AI evolves the *strategy*. The PLC enforces the *safety*. The SCADA visualiz
 
 | Layer | Technology | Role |
 |-------|-----------|------|
-| **AGI Brain** | OpenCog Classic [MOSES](https://github.com/opencog/moses) + OpenCog Hyperon (DAS + MeTTa) | Evolutionary optimization of charging profiles; MeTTa port of PLN rules planned |
-| **Symbolic Language** | [MeTTa](https://singularitynet.io/research/opencog-hyperon/) (`hyperon` Python bindings) | Introspective symbolic representation of safety rules and evolved strategies |
-| **Knowledge Store** | Distributed AtomSpace (DAS) | Hypergraph knowledge base for battery states, degradation models, and PLN truth values |
-| **Edge Agents** | [Fetch.ai uAgents](https://fetch.ai/) | Decentralized representation of each e-waste component |
-| **Industrial Control** | [OpenPLC](https://openplc.com/) / CODESYS | Deterministic Ladder Logic + hardware safety interlocks |
-| **Visualization** | Node-RED / OpenPLC HMI | Real-time SCADA dashboard |
-| **Telemetry** | Grafana + InfluxDB | Time-series history for operator dashboards and MOSES fitness evaluation |
-| **Middleware** | Python (`pymodbus`, `paho-mqtt`) | IT/OT protocol bridge (`diagslave` Modbus simulator for hardware-free testing) |
-| **Simulation** | Python Digital Twin on [PyBaMM](https://www.pybamm.org/) | Electrochemically-grounded simulation of degraded battery behaviors |
-| **Hardware** | Raspberry Pi 5 + INA226 sensors + JK/Daly BMS (serial) | Real instrumentation of the e-waste battery bank |
-| **DevOps** | Docker Compose, pytest, GitHub Actions CI | One-command demo, reproducible tests, continuous integration |
+| **Optimizer** | Python MOSES-style evolutionary search | Stateful current search with a simplified thermal feasibility gate; upstream OpenCog MOSES is not connected |
+| **Symbolic Language** | [MeTTa](https://singularitynet.io/research/opencog-hyperon/) (optional Hyperon bindings) | Stores chemistry limits and selected strategies when bindings are installed; the demo's explicit Python thermal gate remains authoritative |
+| **Knowledge Store** | Distributed AtomSpace (DAS), planned | Not currently part of the runnable demo |
+| **Edge Agents** | Python MQTT battery and solar adapters | Normalize battery telemetry and cap charging current to measured solar surplus; Fetch.ai uAgents remain a future integration |
+| **Industrial Control** | Python Soft-PLC demo; OpenPLC/CODESYS logic template | Simulated clamp, ramp, over-temperature trip, and heartbeat watchdog; not a certified safety controller |
+| **Visualization** | FastAPI demo HMI; Node-RED flow optional | Live simulated values and constrained operator controls |
+| **Telemetry** | Prometheus configuration present; Grafana/InfluxDB not wired into the demo | Historical storage and dashboards remain future work |
+| **Middleware** | Python (`pymodbus`, `paho-mqtt`) | Local MQTT-to-Modbus TCP demo bridge |
+| **Simulation** | Simplified Python thermal estimate; [PyBaMM](https://www.pybamm.org/) integration planned | Not an electrochemical battery digital twin |
+| **Hardware** | Raspberry Pi, sensors, and real BMS planned | No physical battery integration is included |
+| **DevOps** | Docker Compose and Python `unittest` | Compose starts the local broker; `run_all.py` starts the demo processes |
 
 ---
 
 ### Project Scope: Stage 1 vs Stage 2
 
-**Stage 1 (Fixathon Deliverable - Validated Simulation):**  
-This build is a fully functional Software-in-the-Loop (SIL) control system. It proves that an evolutionary AI can dynamically optimize charging policies, while a deterministic Soft-PLC enforces hard safety clamps and ramps. All telemetry, optimization, and SCADA visualization are simulated but architecturally identical to a physical deployment.
+**Current state (simulation demo):**
+The repository includes a simulated Modbus Soft-PLC, MQTT bridge, basic SCADA page, and a MOSES-style charging optimizer. The simulation demonstrates clamps, ramps, a communication watchdog, and telemetry flow. It has not been validated as a safety system or against physical batteries.
 
 **Stage 2 (Post-Hackathon Field Validation):**  
 - Integration with physical second-life e-waste battery banks and real BMS hardware.
-- Deployment of Fetch.ai uAgents on edge devices (Raspberry Pi) for decentralized mesh networking.
+- Deployment of Fetch.ai uAgents on edge devices (Raspberry Pi) for decentralized mesh networking; current edge adapters use MQTT directly.
 - Full symbolic reasoning integration using OpenCog Hyperon's native MeTTa language.
 
-## The 4 Technical Challenges We Solved
+## Design challenges and current safeguards
 
 Merging evolutionary AI with industrial PLC control is notoriously hard. Here's how we addressed each challenge:
 
 ### 1. The "Ground Truth" Problem
 **Challenge:** Degraded e-waste has hidden, non-linear failure modes. Optimizing blindly can cause thermal runaway.
-**Solution:** A Python **Battery Digital Twin** built on [PyBaMM](https://www.pybamm.org/), with hidden degradation curves. MOSES evolves strategies against the simulation first, only deploying validated setpoints to the physical PLC.
+**Current limitation:** The checked-in demo uses a simplified thermal estimate; it does not yet include a validated electrochemical digital twin or authorize real-battery operation.
 
 ### 2. IT/OT Latency & State Synchronization
 **Challenge:** AI thinks in seconds; PLCs think in milliseconds. Sudden setpoint changes cause electrical shock.
-**Solution:** A **Rate Limiter / Ramp Function** in Ladder Logic. The AI provides the *strategic goal*; the PLC handles the *tactical, smooth execution*.
+**Demo behavior:** The simulated PLC ramps the target; physical timing and hardware behavior have not been validated.
 
 ### 3. Protocol Translation
-**Challenge:** uAgents speak MQTT/HTTP; PLCs speak Modbus/OPC-UA.
-**Solution:** A lightweight **Python Middleware Bridge** using `paho-mqtt` and `pymodbus` to translate between worlds reliably.
+**Challenge:** Edge devices publish MQTT telemetry and setpoints; the simulated PLC uses Modbus TCP.
+**Demo behavior:** A lightweight Python bridge translates the demo topics and register map. Production reliability and hardware integration still need validation.
 
 ### 4. The "Black Box" Safety Violation
 **Challenge:** Evolutionary algorithms can mutate into dangerous programs. PLCs will blindly execute them.
-**Solution:** **Defense in Depth.** Hard-coded Ladder Logic interlocks (`IF setpoint > MAX THEN clamp`) + OpenCog PLN secondary validation. The AI *never* overrides physical safety.
+**Current demo behavior:** The simulated PLC clamps current requests and trips on simulated over-temperature or stale commands. PLN secondary validation and independent physical interlocks are not implemented here; do not connect this demo to real batteries.
 
 ---
 
-## How to Run (Hardware-in-the-Loop Demo)
+## How to Run (local simulation demo)
 
-### Quick Start (Docker Compose)
+### Quick Start (simulation demo)
 ```bash
-# Spins up MQTT broker, middleware bridge, MOSES loop, and Grafana
-docker compose up
-# Grafana dashboard: http://localhost:3000
+# Install the Python demo dependencies
+pip install -r requirements.txt
+
+# Optional: install OpenCog Hyperon bindings to enable MeTTa proof storage.
+# The optimizer can run without them and logs that symbolic storage is disabled.
+# Follow current installation instructions at:
+# https://github.com/trueagi-io/hyperon-experimental
+
+# Start the local MQTT broker
+docker compose up -d mosquitto
+
+# Start the Soft-PLC, bridge, edge agents, optimizer, and SCADA page
+python -m run_all
 ```
 
-### Prerequisites
-```bash
-# Install Python dependencies
-pip install pymodbus paho-mqtt fetchai-uagents
+The dashboard is available at `http://localhost:8000`. The demo expects one battery, `battery_001`, by default. To provide solar readings from a sensor gateway:
+```python
+import json
+from paho.mqtt.publish import single
 
-# Install Mosquitto MQTT broker
-# Ubuntu: sudo apt install mosquitto mosquitto-clients
-# macOS: brew install mosquitto
-
-# Download OpenPLC from https://openplc.com/download
+single(
+    "necro-grid/solar/solar_001/input",
+    json.dumps({"pv_power_w": 900, "site_load_w": 300,
+                "battery_voltage_v": 48, "max_charge_current_a": 20}),
+    hostname="localhost",
+)
 ```
-
-### Step 1: Start the Soft-PLC
-1. Open OpenPLC Editor
-2. Load `plc/necro_scada_controller.plc`
-3. Build and run the PLC runtime
-
-### Step 2: Start the Middleware Bridge
-```bash
-python middleware/mqtt_modbus_bridge.py
-```
-
-### Step 3: Start the MOSES Evolutionary Loop
-```bash
-python brain/moses_evolutionary_loop.py
-```
-
-### Step 4: Open the SCADA Dashboard
-Navigate to `http://localhost:8080` (OpenPLC HMI) or your Node-RED dashboard.
+The solar agent converts surplus power into a current ceiling; it does not generate synthetic sensor readings. Run the focused checks with `python -m unittest discover -s tests`.
 
 ---
 
@@ -196,27 +190,22 @@ Navigate to `http://localhost:8080` (OpenPLC HMI) or your Node-RED dashboard.
 necro-scada/
 ├── README.md
 ├── LICENSE
-├── docker-compose.yml                # One-command demo stack
+├── docker-compose.yml                # Local MQTT broker for the demo
 ├── plc/
-│   ├── necro_scada_controller.plc    # Ladder Logic + Safety Interlocks
-│   └── scada_config.json             # HMI configuration
+│   ├── necro_scada_controller.plc    # PLC logic template with command watchdog
+│   └── soft_plc.py                   # Modbus TCP software simulator
 ├── middleware/
-│   ├── mqtt_modbus_bridge.py         # IT/OT protocol translator
-│   └── requirements.txt
+│   └── bridge.py                     # Python MQTT/Modbus demo bridge
 ├── brain/
-│   ├── moses_evolutionary_loop.py    # MOSES simulator
-│   ├── battery_digital_twin.py       # PyBaMM-based degraded battery simulation
-│   └── opencog_pln_rules.metta       # Probabilistic reasoning rules (MeTTa)
+│   ├── moses_engine.py               # MQTT-connected charging optimizer
+│   └── charging_optimizer.py         # Stateful elitist search and thermal gate
 ├── agents/
-│   ├── battery_agent.py              # Fetch.ai uAgent for battery
-│   └── solar_agent.py                # Fetch.ai uAgent for solar
-├── telemetry/
-│   ├── influxdb/                     # Time-series storage config
-│   └── grafana/dashboards/           # Live MOSES + PLC dashboards
+│   ├── battery_agent.py              # Battery telemetry adapter
+│   └── solar_agent.py                # Solar surplus adapter
 ├── dashboard/
-│   └── node_red_flow.json            # SCADA visualization
+│   └── node_red_flow.json            # Optional Node-RED visualization
 ├── tests/
-│   └── test_safety_interlocks.py     # PLC clamp + ramp regression tests
+│   └──                               # Focused optimizer, agent, and control tests
 └── docs/
     ├── architecture.md
     ├── pitch_script.md

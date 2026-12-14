@@ -37,13 +37,20 @@ pub struct RegisterConfig {
     pub ai_target_current: u16,
     pub actual_current: u16,
     pub battery_temp: u16,
+    pub ai_command_heartbeat: u16,
 }
 
 impl Config {
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
         let config = config::Config::builder()
-            .add_source(config::File::with_name("config/default").required(false))
-            .add_source(config::Environment::with_prefix("NECRO"))
+            .add_source(
+                config::File::with_name(&format!(
+                    "{}/config/default",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .required(false),
+            )
+            .add_source(config::Environment::with_prefix("NECRO").separator("__"))
             .build()?;
 
         Ok(config.try_deserialize()?)
@@ -57,18 +64,19 @@ impl Config {
                 client_id: "necro-scada-middleware".to_string(),
                 topics: TopicsConfig {
                     setpoint: "necro-grid/moses/setpoint".to_string(),
-                    sensors: "necro-grid/sensors".to_string(),
+                    sensors: "necro-grid/telemetry".to_string(),
                 },
             },
             modbus: ModbusConfig {
                 host: "127.0.0.1".to_string(),
-                port: 502,
+                port: 5020,
             },
             plc: PlcConfig {
                 registers: RegisterConfig {
                     ai_target_current: 100,
                     actual_current: 102,
                     battery_temp: 104,
+                    ai_command_heartbeat: 112,
                 },
             },
         }

@@ -3,9 +3,7 @@ mod error;
 mod mqtt_client;
 mod modbus_client;
 
-use tokio::sync::mpsc;
-use tracing::{info, error};
-use tracing_subscriber;
+use tracing::{error, info};
 
 use crate::config::Config;
 use crate::mqtt_client::MqttBridge;
@@ -19,40 +17,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("🔋 Necro-SCADA Middleware Bridge starting...");
 
     // Load configuration
-    let config = Config::default_config();
+    let config = Config::load()?;
     info!("Configuration loaded");
 
     // Initialize bridges
-    let mqtt_bridge = MqttBridge::new(config.clone()).await?;
+    let mut mqtt_bridge = MqttBridge::new(config.clone()).await?;
     let mut modbus_bridge = ModbusBridge::new(config.clone()).await?;
 
-    // Channel for MQTT messages
-    let (tx, mut rx) = mpsc::channel::<i16>(100);
-
-    // Spawn MQTT listener task
-    let mqtt_client = mqtt_bridge.get_client();
-    let mqtt_config = config.clone();
-    tokio::spawn(async move {
-        // This would handle incoming MQTT messages
-        // For simplicity, we'll simulate it in the main loop
-        info!("MQTT listener spawned");
-    });
-
-    // Main loop: Read from PLC, publish to MQTT, listen for AI commands
     let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(1));
 
     info!("🚀 Middleware bridge running. Press Ctrl+C to stop.");
 
     loop {
         tokio::select! {
+            result = mqtt_bridge.poll_setpoint() => {
+                match result {
+                    Ok(Some(setpoint)) => {
+                        info!("Received AI setpoint: {} ({}A)", setpoint, setpoint as f32 / 10.0);
+                        if let Err(e) = modbus_bridge.write_ai_target_current(setpoint).await {
+                            error!("Failed to write AI target: {}", e);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        error!("MQTT event loop error: {}", e);
+                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                    }
+                }
+            }
             _ = interval.tick() => {
-                // Read battery temperature from PLC
-                match modbus_bridge.read_battery_temp().await {
-                    Ok(temp) => {
+                match modbus_bridge.read_battery_snapshot().await {
+                    Ok((temp, actual_current, max_current, critical_temp)) => {
                         info!("Battery temp: {} ({}°C)", temp, temp as f32 / 10.0);
-                        
-                        // Publish to MQTT for AI consumption
-                        if let Err(e) = mqtt_bridge.publish_sensor_data(temp).await {
+                        if let Err(e) = mqtt_bridge
+                            .publish_sensor_data(
+                                temp,
+                                actual_current,
+                                max_current,
+                                critical_temp,
+                            )
+                            .await
+                        {
                             error!("Failed to publish sensor data: {}", e);
                         }
                     }
@@ -60,14 +65,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            // Listen for AI setpoint commands (simulated)
-            Some(setpoint) = rx.recv() => {
-                info!("Received AI setpoint: {} ({}A)", setpoint, setpoint as f32 / 10.0);
-                
-                if let Err(e) = modbus_bridge.write_ai_target_current(setpoint).await {
-                    error!("Failed to write AI target: {}", e);
-                }
-            }
         }
     }
 }

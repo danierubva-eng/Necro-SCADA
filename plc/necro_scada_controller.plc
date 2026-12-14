@@ -1,7 +1,10 @@
-(* SECTION 1: COMMUNICATION WATCHDOG *)
-IF AI_Target_Current <> Last_AI_Target THEN
+(* SECTION 1: COMMUNICATION WATCHDOG
+ * AI_Command_Heartbeat is mapped to holding register 112 and toggled for
+ * every accepted AI setpoint command. A steady setpoint is not a lost link.
+ *)
+IF AI_Command_Heartbeat <> Last_AI_Command_Heartbeat THEN
     Comm_Watchdog_Timer := 0;
-    Last_AI_Target := AI_Target_Current;
+    Last_AI_Command_Heartbeat := AI_Command_Heartbeat;
     Alarm_Comm_Lost := FALSE;
 ELSE
     Comm_Watchdog_Timer := Comm_Watchdog_Timer + 1;
