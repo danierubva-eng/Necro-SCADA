@@ -23,6 +23,11 @@ class EdgeAgentTests(unittest.TestCase):
         self.assertEqual(result["battery_id"], "battery_001")
         self.assertEqual(result["temperature_c"], 31.5)
         self.assertEqual(result["max_current_a"], 5.0)
+        self.assertEqual(result["data_quality"], "GOOD")
+        self.assertEqual(
+            result["sensor_readings"][0]["sensor_id"],
+            "simulated-plc-temperature",
+        )
 
     def test_battery_agent_rejects_non_finite_temperature(self):
         with self.assertRaises(ValueError):

@@ -1,8 +1,14 @@
 import json
+import os
+import re
 import time
 import threading
 import paho.mqtt.client as mqtt
 from pymodbus.client import ModbusTcpClient
+
+BATTERY_ID = os.getenv("NECRO_BATTERY_ID", "battery_001")
+if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", BATTERY_ID):
+    raise ValueError("NECRO_BATTERY_ID must contain 1-64 letters, digits, '_' or '-'")
 
 plc = ModbusTcpClient("127.0.0.1", port=5020)
 while not plc.connect():
@@ -26,6 +32,12 @@ def on_message(client, userdata, msg):
         data = json.loads(msg.payload.decode())
         if not isinstance(data, dict):
             raise ValueError("setpoint payload must be a JSON object")
+        if data.get("battery_id") != BATTERY_ID:
+            print(
+                f"[Bridge] Ignoring setpoint for battery "
+                f"{data.get('battery_id')!r}; configured for {BATTERY_ID!r}"
+            )
+            return
         target = data.get("current_int")
         if isinstance(target, bool) or not isinstance(target, int) or not 0 <= target <= 65535:
             raise ValueError("current_int must be an integer from 0 to 65535")

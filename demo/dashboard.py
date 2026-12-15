@@ -1,16 +1,89 @@
+import json
+import logging
+import os
+import threading
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+import paho.mqtt.client as mqtt
 from pymodbus.client import ModbusTcpClient
 import uvicorn
-import threading
 
+from demo.ai_status import AIDecisionStore
 from demo.control_registers import validate_operator_write
 
-app = FastAPI()
 plc = ModbusTcpClient("127.0.0.1", port=5020)
 plc.connect()
 plc_lock = threading.Lock()
+ai_status = AIDecisionStore()
+logger = logging.getLogger("dashboard")
+AI_STATUS_TOPIC = "necro-grid/moses/status"
+BATTERY_ID = os.getenv("NECRO_BATTERY_ID", "battery_001")
+
+
+def _on_ai_status_connect(client, userdata, flags, reason_code, properties):
+    if reason_code.is_failure:
+        detail = f"MQTT connection failed: {reason_code}"
+        ai_status.set_connection(False, detail)
+        logger.error(detail)
+        return
+    result, _ = client.subscribe(AI_STATUS_TOPIC, qos=1)
+    if result != mqtt.MQTT_ERR_SUCCESS:
+        detail = f"Unable to subscribe to {AI_STATUS_TOPIC}: {result}"
+        ai_status.set_connection(False, detail)
+        logger.error(detail)
+        return
+    ai_status.set_connection(True)
+
+
+def _on_ai_status_disconnect(client, userdata, disconnect_flags, reason_code, properties):
+    detail = f"MQTT connection lost: {reason_code}"
+    ai_status.set_connection(False, detail)
+    logger.warning(detail)
+
+
+def _on_ai_status_message(client, userdata, message):
+    try:
+        payload = json.loads(message.payload.decode("utf-8"))
+        ai_status.update(payload)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        logger.error("Discarding invalid AI status message: %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        client_id=f"necro-dashboard-{os.getpid()}",
+    )
+    client.on_connect = _on_ai_status_connect
+    client.on_disconnect = _on_ai_status_disconnect
+    client.on_message = _on_ai_status_message
+    try:
+        client.connect(
+            os.getenv("NECRO_MQTT_HOST", "localhost"),
+            int(os.getenv("NECRO_MQTT_PORT", "1883")),
+            60,
+        )
+    except OSError as exc:
+        detail = f"MQTT broker unavailable: {exc}"
+        ai_status.set_connection(False, detail)
+        logger.warning(detail)
+        app.state.ai_status_client = None
+    else:
+        client.loop_start()
+        app.state.ai_status_client = client
+    try:
+        yield
+    finally:
+        active_client = getattr(app.state, "ai_status_client", None)
+        if active_client is not None:
+            active_client.disconnect()
+            active_client.loop_stop()
+
+
+app = FastAPI(lifespan=lifespan)
 
 class WriteRequest(BaseModel):
     register_id: int = Field(alias="register")
@@ -65,7 +138,8 @@ def get_data():
             "ramp": a.registers[10] / 10.0,
             "clamp": bool(b.registers[0]),
             "over": bool(b.registers[1]),
-            "comm_lost": bool(b.registers[3])
+            "comm_lost": bool(b.registers[3]),
+            "ai_decision": ai_status.snapshot(battery_id=BATTERY_ID),
         }
 
 HTML_TEMPLATE = """
@@ -97,7 +171,7 @@ HTML_TEMPLATE = """
 </head>
 <body>
     <h1>🔋 Necro-SCADA Interactive HMI</h1>
-    <p style="text-align:center;">Soft-PLC Ladder Logic Scan: 100ms | IT/OT Bridge Active</p>
+    <p style="text-align:center;">Soft-PLC Ladder Logic Scan: 100ms | <span id="bridge-status">PLC heartbeat: UNKNOWN</span></p>
     
     <div class="grid">
         <div class="card"><div class="label">AI Request (A)</div><div class="value" id="ai">0.0</div></div>
@@ -105,6 +179,19 @@ HTML_TEMPLATE = """
         <div class="card"><div class="label">Actual (A)</div><div class="value" id="actual">0.0</div></div>
         <div class="card"><div class="label">Temp (°C)</div><div class="value" id="temp">25.0</div></div>
         <div class="card"><div class="label">Status</div><div class="value ok" id="status">OK</div></div>
+    </div>
+
+    <div class="control-card" style="margin-top:20px;">
+        <h2>AI Decision</h2>
+        <div class="value ok" id="ai-mode">OFFLINE</div>
+        <p>Policy: <span id="ai-policy">—</span> | State: <span id="ai-policy-state">—</span></p>
+        <p>Optimizer: <span id="ai-optimizer">—</span></p>
+        <p>Optimizer proposal: <span id="ai-proposed">—</span> A | Approved command: <span id="ai-approved">—</span> A</p>
+        <p>Reason: <span id="ai-reason">Waiting for AI status</span></p>
+        <p>Telemetry source: <span id="ai-source">—</span> | Data quality: <span id="ai-quality">—</span></p>
+        <p>Sensors: <span id="ai-sensors">—</span></p>
+        <p>Sensor faults / quality issues: <span id="ai-sensor-faults">—</span></p>
+        <p>Decision age: <span id="ai-decision-age">—</span> | Telemetry age: <span id="ai-telemetry-age">—</span></p>
     </div>
 
     <h2>⚙️ Operator Control Panel</h2>
@@ -160,7 +247,7 @@ HTML_TEMPLATE = """
                 btn.classList.add("success");
                 setTimeout(() => { btn.innerText = btn.innerText.replace("✓ Saved!", "Update Limit").replace("✓ Saved!", "Update Temp").replace("✓ Saved!", "Update Ramp").replace("✓ Saved!", "Force Setpoint"); btn.classList.remove("success"); }, 2000);
             } else {
-                btn.innerText = data.detail || "Error!";
+                btn.innerText = errorMessage(data);
             }
             await fetchData();
         }
@@ -178,9 +265,19 @@ HTML_TEMPLATE = """
                 btn.classList.add("success");
                 setTimeout(() => { btn.innerText = btn.innerText.replace("✓ Executed!", "Trigger Overtemp").replace("✓ Executed!", "Reset to 25°C"); btn.classList.remove("success"); }, 2000);
             } else {
-                btn.innerText = data.detail || "Error!";
+                btn.innerText = errorMessage(data);
             }
             await fetchData();
+        }
+
+        function errorMessage(data) {
+            const detail = data.detail;
+            if (typeof detail === "string") return detail;
+            if (Array.isArray(detail)) {
+                return detail.map(item => item.msg || JSON.stringify(item)).join("; ");
+            }
+            if (detail && typeof detail === "object") return JSON.stringify(detail);
+            return "Error!";
         }
 
         async function fetchData() {
@@ -195,12 +292,82 @@ HTML_TEMPLATE = """
                 document.getElementById('max_limit').value = data.max_limit.toFixed(1);
                 document.getElementById('crit_temp').value = data.crit_temp.toFixed(1);
                 document.getElementById('ramp').value = data.ramp.toFixed(1);
+                document.getElementById('bridge-status').innerText =
+                    data.comm_lost ? "PLC heartbeat: COMM LOST" : "PLC heartbeat: ACTIVE";
 
                 const statusEl = document.getElementById('status');
-                if (data.comm_lost) { statusEl.innerText = "COMM LOST"; statusEl.className = "value trip"; }
-                else if (data.over) { statusEl.innerText = "TRIPPED"; statusEl.className = "value trip"; }
-                else if (data.clamp) { statusEl.innerText = "CLAMPED"; statusEl.className = "value clamped"; }
-                else { statusEl.innerText = "OK"; statusEl.className = "value ok"; }
+                const activeStatus = [];
+                if (data.over) activeStatus.push("TRIPPED");
+                if (data.comm_lost) activeStatus.push("COMM LOST");
+                if (data.clamp) activeStatus.push("CLAMPED");
+                statusEl.innerText = activeStatus.length ? activeStatus.join(" · ") : "OK";
+                statusEl.className = `value ${data.over || data.comm_lost ? "trip" : data.clamp ? "clamped" : "ok"}`;
+
+                const decision = data.ai_decision;
+                const aiModeEl = document.getElementById('ai-mode');
+                aiModeEl.innerText = decision.mode;
+                const aiModeClass = {
+                    ACTIVE: "ok",
+                    DERATE: "clamped",
+                    PAUSED: "clamped",
+                    WAITING: "clamped",
+                    SAFE_HOLD: "trip",
+                    STALE: "trip",
+                    OFFLINE: "trip"
+                }[decision.mode] || "trip";
+                aiModeEl.className = `value ${aiModeClass}`;
+                document.getElementById('ai-policy').innerText =
+                    decision.decision?.policy_engine || "—";
+                document.getElementById('ai-policy-state').innerText =
+                    decision.decision?.policy_state || "—";
+                const details = decision.decision || {};
+                document.getElementById('ai-optimizer').innerText =
+                    details.optimizer_engine || "—";
+                document.getElementById('ai-source').innerText =
+                    details.telemetry_source
+                        ? `${details.telemetry_source} / ${details.telemetry_source_id || "unknown"}`
+                        : "—";
+                document.getElementById('ai-quality').innerText =
+                    details.data_quality || "UNKNOWN";
+                const sensors = details.sensor_readings || [];
+                document.getElementById('ai-sensors').innerText = sensors.length
+                    ? sensors.map(sensor => {
+                        const value = sensor.temperature_c == null
+                            ? "N/A"
+                            : `${sensor.temperature_c.toFixed(1)} °C`;
+                        const codes = sensor.fault_codes?.length
+                            ? `; ${sensor.fault_codes.join(", ")}`
+                            : "";
+                        return `${sensor.sensor_id}: ${value} (${sensor.quality}${codes})`;
+                    }).join(" | ")
+                    : "No sensor detail";
+                const diagnostics = [
+                    ...(details.sensor_faults || []).map(
+                        fault => `${fault.sensor_id}/${fault.code}: ${fault.detail}`
+                    ),
+                    ...(details.quality_issues || []).map(
+                        issue => `${issue.field}/${issue.code}: ${issue.detail}`
+                    )
+                ];
+                document.getElementById('ai-sensor-faults').innerText =
+                    diagnostics.length ? diagnostics.join(" | ") : "None";
+                document.getElementById('ai-proposed').innerText =
+                    decision.decision?.proposed_current_a == null
+                        ? "—"
+                        : decision.decision.proposed_current_a.toFixed(2);
+                document.getElementById('ai-approved').innerText =
+                    decision.decision?.approved_current_a == null
+                        ? "—"
+                        : decision.decision.approved_current_a.toFixed(2);
+                document.getElementById('ai-reason').innerText = decision.reason;
+                document.getElementById('ai-decision-age').innerText =
+                    decision.decision_age_seconds == null
+                        ? "—"
+                        : `${decision.decision_age_seconds.toFixed(1)}s`;
+                document.getElementById('ai-telemetry-age').innerText =
+                    decision.telemetry_age_seconds == null
+                        ? "—"
+                        : `${decision.telemetry_age_seconds.toFixed(1)}s`;
             } catch (e) { console.error(e); }
         }
         setInterval(fetchData, 500);
